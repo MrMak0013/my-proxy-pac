@@ -19,55 +19,86 @@ jobs:
           python3 - << 'EOF'
           import urllib.request
 
-          # Если твой основной прокси БЕЗ пароля — впиши сюда его IP:ПОРТ.
-          # Если он С логином и паролем — оставь строку как есть, тогда вместо него подставятся бесплатные EU-прокси.
+          # Если есть свой основной прокси БЕЗ пароля — впиши его IP:ПОРТ вместо ТВОЙ_ОСНОВНОЙ_IP:ПОРТ.
+          # Если оставить как есть, для остальных БК будет использоваться пул Австрия/Чехия/Италия.
           MAIN_PROXY = "PROXY ТВОЙ_ОСНОВНОЙ_IP:ПОРТ"
 
-          def get_proxies(country, limit=8):
+          def fetch_country(country, limit=6):
               url = f"https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/{country}/data.txt"
               try:
                   lines = urllib.request.urlopen(url, timeout=10).read().decode().splitlines()
               except Exception:
-                  return "PROXY 127.0.0.1:0"
-              chain = []
+                  return []
+              result = []
               for line in lines:
                   line = line.strip()
                   if line.startswith("http://"):
-                      chain.append("PROXY " + line[7:])
+                      result.append("PROXY " + line[7:])
                   elif line.startswith("socks5://"):
-                      chain.append("SOCKS5 " + line[9:])
+                      result.append("SOCKS5 " + line[9:])
                   elif line.startswith("socks4://"):
-                      chain.append("SOCKS " + line[9:])
-                  if len(chain) >= limit:
+                      result.append("SOCKS " + line[9:])
+                  if len(result) >= limit:
                       break
+              return result
+
+          def make_chain(countries, per_country=6):
+              chain = []
+              for code in countries:
+                  chain.extend(fetch_country(code, limit=per_country))
+              # Блокируем утечку реального IP, если все прокси в цепочке временно недоступны
               chain.append("PROXY 127.0.0.1:0")
               return "; ".join(chain)
 
-          gr = get_proxies("GR")
-          co = get_proxies("CO")
-          us = get_proxies("US")
-          eu = get_proxies("NL")
+          gr = make_chain(["GR"], per_country=8)                      # Греция -> Stoiximan
+          co = make_chain(["CO"], per_country=8)                      # Колумбия -> Betano
+          cn = make_chain(["CN"], per_country=8)                      # Китай -> Raybet
+          pinnacle_eu = make_chain(["AT", "CZ", "IT"], per_country=4) # Австрия, Чехия, Италия -> Pinnacle
+          marathon_eu = make_chain(["AT", "CZ"], per_country=5)       # Австрия, Чехия -> Marathonbet
+          us = make_chain(["US"], per_country=8)                      # США -> FanDuel
 
-          fallback = MAIN_PROXY if "ТВОЙ_" not in MAIN_PROXY else eu
+          fallback = MAIN_PROXY if "ТВОЙ_" not in MAIN_PROXY else pinnacle_eu
 
           pac = f'''function FindProxyForURL(url, host) {{
+            // 1. Греция — Stoiximan
             if (shExpMatch(host, "*stoiximan.gr*")) {{
               return "{gr}";
             }}
+
+            // 2. Колумбия — Betano
             if (shExpMatch(host, "*betano.co*") || shExpMatch(host, "*betano.com*")) {{
               return "{co}";
             }}
+
+            // 3. Китай — Raybet
+            if (shExpMatch(host, "*raybet.lol*") || shExpMatch(host, "*raybet.*")) {{
+              return "{cn}";
+            }}
+
+            // 4. Австрия, Чехия, Италия — Pinnacle
+            if (shExpMatch(host, "*pinnacle.com*") || shExpMatch(host, "*pinnacle888*") || shExpMatch(host, "*pinnacle.*")) {{
+              return "{pinnacle_eu}";
+            }}
+
+            // 5. Marathonbet (пул Австрия / Чехия)
+            if (shExpMatch(host, "*marathonbet.com*") || shExpMatch(host, "*marathonbet.*")) {{
+              return "{marathon_eu}";
+            }}
+
+            // 6. США — FanDuel
             if (shExpMatch(host, "*fanduel.com*")) {{
               return "{us}";
             }}
-            if (shExpMatch(host, "*bet365.*") || shExpMatch(host, "*pinnacle*") ||
-                shExpMatch(host, "*unibet.*") || shExpMatch(host, "*18bet.*") ||
-                shExpMatch(host, "*gg.bet*") || shExpMatch(host, "*ggbet.*") ||
-                shExpMatch(host, "*raybet*") || shExpMatch(host, "*oddshub.io*") ||
+
+            // 7. Остальные БК и сканеры (основной прокси или пул AT/CZ/IT)
+            if (shExpMatch(host, "*bet365.*") || shExpMatch(host, "*unibet.*") ||
+                shExpMatch(host, "*18bet.*") || shExpMatch(host, "*gg.bet*") ||
+                shExpMatch(host, "*ggbet.*") || shExpMatch(host, "*oddshub.io*") ||
                 shExpMatch(host, "*bmbets.*") || shExpMatch(host, "*betmonitor.*") ||
                 shExpMatch(host, "*oddsportal.*") || shExpMatch(host, "*sofascore.*")) {{
               return "{fallback}";
             }}
+
             return "DIRECT";
           }}'''
 
