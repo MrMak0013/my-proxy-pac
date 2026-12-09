@@ -1,0 +1,83 @@
+name: Update Betting PAC from Proxifly
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-pac:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch proxies and generate betting.pac
+        run: |
+          python3 - << 'EOF'
+          import urllib.request
+
+          # Если твой основной прокси БЕЗ пароля — впиши сюда его IP:ПОРТ.
+          # Если он С логином и паролем — оставь строку как есть, тогда вместо него подставятся бесплатные EU-прокси.
+          MAIN_PROXY = "PROXY ТВОЙ_ОСНОВНОЙ_IP:ПОРТ"
+
+          def get_proxies(country, limit=8):
+              url = f"https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/{country}/data.txt"
+              try:
+                  lines = urllib.request.urlopen(url, timeout=10).read().decode().splitlines()
+              except Exception:
+                  return "PROXY 127.0.0.1:0"
+              chain = []
+              for line in lines:
+                  line = line.strip()
+                  if line.startswith("http://"):
+                      chain.append("PROXY " + line[7:])
+                  elif line.startswith("socks5://"):
+                      chain.append("SOCKS5 " + line[9:])
+                  elif line.startswith("socks4://"):
+                      chain.append("SOCKS " + line[9:])
+                  if len(chain) >= limit:
+                      break
+              chain.append("PROXY 127.0.0.1:0")
+              return "; ".join(chain)
+
+          gr = get_proxies("GR")
+          co = get_proxies("CO")
+          us = get_proxies("US")
+          eu = get_proxies("NL")
+
+          fallback = MAIN_PROXY if "ТВОЙ_" not in MAIN_PROXY else eu
+
+          pac = f'''function FindProxyForURL(url, host) {{
+            if (shExpMatch(host, "*stoiximan.gr*")) {{
+              return "{gr}";
+            }}
+            if (shExpMatch(host, "*betano.co*") || shExpMatch(host, "*betano.com*")) {{
+              return "{co}";
+            }}
+            if (shExpMatch(host, "*fanduel.com*")) {{
+              return "{us}";
+            }}
+            if (shExpMatch(host, "*bet365.*") || shExpMatch(host, "*pinnacle*") ||
+                shExpMatch(host, "*unibet.*") || shExpMatch(host, "*18bet.*") ||
+                shExpMatch(host, "*gg.bet*") || shExpMatch(host, "*ggbet.*") ||
+                shExpMatch(host, "*raybet*") || shExpMatch(host, "*oddshub.io*") ||
+                shExpMatch(host, "*bmbets.*") || shExpMatch(host, "*betmonitor.*") ||
+                shExpMatch(host, "*oddsportal.*") || shExpMatch(host, "*sofascore.*")) {{
+              return "{fallback}";
+            }}
+            return "DIRECT";
+          }}'''
+
+          with open("betting.pac", "w", encoding="utf-8") as f:
+              f.write(pac)
+          EOF
+
+      - name: Commit betting.pac
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add betting.pac
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update PAC" && git push)
