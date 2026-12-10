@@ -17,30 +17,50 @@ jobs:
       - name: Fetch, test speed, and generate betting.pac
         run: |
           python3 - << 'EOF'
+          import json
           import urllib.request
           import subprocess
           from concurrent.futures import ThreadPoolExecutor
           from datetime import datetime, timezone
 
           def fetch_candidates(country):
-              urls = [
+              seen = set()
+              candidates = []
+
+              def add_proxy(p):
+                  p = p.strip()
+                  if p.startswith(("http://", "socks5://", "socks4://")) and p not in seen:
+                      seen.add(p)
+                      candidates.append(p)
+
+              text_urls = [
                   f"https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/{country}/data.txt",
                   f"https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&proxy_format=protocolipport&format=text&country={country.lower()}"
               ]
-              seen = set()
-              candidates = []
-              for url in urls:
+              for url in text_urls:
                   try:
                       req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
                       lines = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore").splitlines()
                       for line in lines:
-                          line = line.strip()
-                          if line.startswith(("http://", "socks5://", "socks4://")) and line not in seen:
-                              seen.add(line)
-                              candidates.append(line)
+                          add_proxy(line)
                   except Exception:
                       pass
-              return candidates[:80]
+
+              try:
+                  geo_url = f"https://proxylist.geonode.com/api/proxy-list?country={country.upper()}&limit=50&page=1&sort_by=lastChecked&sort_type=desc"
+                  req = urllib.request.Request(geo_url, headers={"User-Agent": "Mozilla/5.0"})
+                  raw = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")
+                  data = json.loads(raw).get("data", [])
+                  for item in data:
+                      ip = item.get("ip")
+                      port = item.get("port")
+                      for proto in item.get("protocols", []):
+                          if ip and port and proto in ("http", "socks5", "socks4"):
+                              add_proxy(f"{proto}://{ip}:{port}")
+              except Exception:
+                  pass
+
+              return candidates[:100]
 
           def test_proxy(args):
               proxy_url, target_url, fallback_url = args
@@ -99,18 +119,17 @@ jobs:
 
           pac = f'''// Auto-updated: {now_utc}
           function FindProxyForURL(url, host) {{
+            if (isPlainHostName(host) || shExpMatch(host, "*githubusercontent.com*")) {{
+              return "DIRECT";
+            }}
+
             // 1. Stoiximan -> Греция (GR)
             if (shExpMatch(host, "*stoiximan.*")) {{
               return "{gr_chain}";
             }}
 
-            // 2. Raybet -> Китай (CN)
-            if (shExpMatch(host, "*raybet.*")) {{
-              return "{cn_chain}";
-            }}
-
-            // Все остальные сайты не затрагиваются
-            return "DIRECT";
+            // 2. Raybet и все его скрытые API-домены -> Китай (CN)
+            return "{cn_chain}";
           }}'''
 
           with open("betting.pac", "w", encoding="utf-8") as f:
