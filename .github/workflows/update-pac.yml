@@ -1,4 +1,4 @@
-name: Update Betting PAC from Proxifly
+name: Update Betting PAC (GR & CN Only)
 
 on:
   schedule:
@@ -14,91 +14,102 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch proxies and generate betting.pac
+      - name: Fetch, test speed, and generate betting.pac
         run: |
           python3 - << 'EOF'
           import urllib.request
+          import subprocess
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timezone
 
-          # Если есть свой основной прокси БЕЗ пароля — впиши его IP:ПОРТ вместо ТВОЙ_ОСНОВНОЙ_IP:ПОРТ.
-          # Если оставить как есть, для остальных БК будет использоваться пул Австрия/Чехия/Италия.
-          MAIN_PROXY = "PROXY ТВОЙ_ОСНОВНОЙ_IP:ПОРТ"
+          def fetch_candidates(country):
+              urls = [
+                  f"https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/{country}/data.txt",
+                  f"https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&proxy_format=protocolipport&format=text&country={country.lower()}"
+              ]
+              seen = set()
+              candidates = []
+              for url in urls:
+                  try:
+                      req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                      lines = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore").splitlines()
+                      for line in lines:
+                          line = line.strip()
+                          if line.startswith(("http://", "socks5://", "socks4://")) and line not in seen:
+                              seen.add(line)
+                              candidates.append(line)
+                  except Exception:
+                      pass
+              return candidates[:80]
 
-          def fetch_country(country, limit=6):
-              url = f"https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/{country}/data.txt"
-              try:
-                  lines = urllib.request.urlopen(url, timeout=10).read().decode().splitlines()
-              except Exception:
-                  return []
-              result = []
-              for line in lines:
-                  line = line.strip()
-                  if line.startswith("http://"):
-                      result.append("PROXY " + line[7:])
-                  elif line.startswith("socks5://"):
-                      result.append("SOCKS5 " + line[9:])
-                  elif line.startswith("socks4://"):
-                      result.append("SOCKS " + line[9:])
-                  if len(result) >= limit:
-                      break
-              return result
+          def test_proxy(args):
+              proxy_url, target_url, fallback_url = args
+              curl_proxy = proxy_url.replace("socks5://", "socks5h://").replace("socks4://", "socks4a://")
+              for url, is_target in [(target_url, True), (fallback_url, False)]:
+                  cmd = [
+                      "curl", "-s", "-L", "-k",
+                      "-o", "/dev/null",
+                      "-w", "%{http_code} %{time_total}",
+                      "--max-time", "4",
+                      "--connect-timeout", "3",
+                      "--proxy", curl_proxy,
+                      "-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0",
+                      url
+                  ]
+                  try:
+                      out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=6).decode().strip()
+                      parts = out.split()
+                      if len(parts) == 2:
+                          code = int(parts[0])
+                          elapsed = float(parts[1])
+                          if code in (200, 301, 302, 307, 308):
+                              priority = 0 if is_target else 1
+                              return (priority, elapsed, proxy_url)
+                          if is_target and code == 403:
+                              return (2, elapsed, proxy_url)
+                  except Exception:
+                      continue
+              return None
 
-          def make_chain(countries, per_country=6):
+          def build_fastest_chain(country, target_url, fallback_url, limit=8):
+              candidates = fetch_candidates(country)
+              if not candidates:
+                  return "PROXY 127.0.0.1:0"
+              tasks = [(p, target_url, fallback_url) for p in candidates]
+              working = []
+              with ThreadPoolExecutor(max_workers=25) as pool:
+                  for res in pool.map(test_proxy, tasks):
+                      if res is not None:
+                          working.append(res)
+              working.sort(key=lambda x: (x[0], x[1]))
               chain = []
-              for code in countries:
-                  chain.extend(fetch_country(code, limit=per_country))
-              # Блокируем утечку реального IP, если все прокси в цепочке временно недоступны
+              for _, _, p in working[:limit]:
+                  if p.startswith("http://"):
+                      chain.append("PROXY " + p[7:])
+                  elif p.startswith("socks5://"):
+                      chain.append("SOCKS5 " + p[9:])
+                  elif p.startswith("socks4://"):
+                      chain.append("SOCKS " + p[9:])
               chain.append("PROXY 127.0.0.1:0")
               return "; ".join(chain)
 
-          gr = make_chain(["GR"], per_country=8)                      # Греция -> Stoiximan
-          co = make_chain(["CO"], per_country=8)                      # Колумбия -> Betano
-          cn = make_chain(["CN"], per_country=8)                      # Китай -> Raybet
-          pinnacle_eu = make_chain(["AT", "CZ", "IT"], per_country=4) # Австрия, Чехия, Италия -> Pinnacle
-          marathon_eu = make_chain(["AT", "CZ"], per_country=5)       # Австрия, Чехия -> Marathonbet
-          us = make_chain(["US"], per_country=8)                      # США -> FanDuel
+          gr_chain = build_fastest_chain("GR", "https://en.stoiximan.gr/", "http://example.com")
+          cn_chain = build_fastest_chain("CN", "https://www.raybet.lol/", "http://www.baidu.com")
+          now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
-          fallback = MAIN_PROXY if "ТВОЙ_" not in MAIN_PROXY else pinnacle_eu
-
-          pac = f'''function FindProxyForURL(url, host) {{
-            // 1. Греция — Stoiximan
-            if (shExpMatch(host, "*stoiximan.gr*")) {{
-              return "{gr}";
+          pac = f'''// Auto-updated: {now_utc}
+          function FindProxyForURL(url, host) {{
+            // 1. Stoiximan -> Греция (GR)
+            if (shExpMatch(host, "*stoiximan.*")) {{
+              return "{gr_chain}";
             }}
 
-            // 2. Колумбия — Betano
-            if (shExpMatch(host, "*betano.co*") || shExpMatch(host, "*betano.com*")) {{
-              return "{co}";
+            // 2. Raybet -> Китай (CN)
+            if (shExpMatch(host, "*raybet.*")) {{
+              return "{cn_chain}";
             }}
 
-            // 3. Китай — Raybet
-            if (shExpMatch(host, "*raybet.lol*") || shExpMatch(host, "*raybet.*")) {{
-              return "{cn}";
-            }}
-
-            // 4. Австрия, Чехия, Италия — Pinnacle
-            if (shExpMatch(host, "*pinnacle.com*") || shExpMatch(host, "*pinnacle888*") || shExpMatch(host, "*pinnacle.*")) {{
-              return "{pinnacle_eu}";
-            }}
-
-            // 5. Marathonbet (пул Австрия / Чехия)
-            if (shExpMatch(host, "*marathonbet.com*") || shExpMatch(host, "*marathonbet.*")) {{
-              return "{marathon_eu}";
-            }}
-
-            // 6. США — FanDuel
-            if (shExpMatch(host, "*fanduel.com*")) {{
-              return "{us}";
-            }}
-
-            // 7. Остальные БК и сканеры (основной прокси или пул AT/CZ/IT)
-            if (shExpMatch(host, "*bet365.*") || shExpMatch(host, "*unibet.*") ||
-                shExpMatch(host, "*18bet.*") || shExpMatch(host, "*gg.bet*") ||
-                shExpMatch(host, "*ggbet.*") || shExpMatch(host, "*oddshub.io*") ||
-                shExpMatch(host, "*bmbets.*") || shExpMatch(host, "*betmonitor.*") ||
-                shExpMatch(host, "*oddsportal.*") || shExpMatch(host, "*sofascore.*")) {{
-              return "{fallback}";
-            }}
-
+            // Все остальные сайты не затрагиваются
             return "DIRECT";
           }}'''
 
@@ -111,4 +122,4 @@ jobs:
           git config user.name "github-actions"
           git config user.email "actions@github.com"
           git add betting.pac
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update PAC" && git push)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update GR and CN proxies" && git push)
