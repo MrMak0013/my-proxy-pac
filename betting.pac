@@ -1,4 +1,4 @@
-// Auto-updated: 2026-12-31 05:52:41 UTC
+// Auto-updated: 2026-12-31 14:02:32 UTC
 function FindProxyForURL(url, host) {
   if (isPlainHostName(host) || shExpMatch(host, "*githubusercontent.com*")) {
     return "DIRECT";
@@ -10,5 +10,5 @@ function FindProxyForURL(url, host) {
   }
 
   // 2. Raybet и все его скрытые API-домены -> Китай (CN)
-  return "PROXY 210.77.27.162:7890; PROXY 127.0.0.1:0";
+  return "SOCKS5 61.142.113.42:6666; PROXY 127.0.0.1:0";
 }
